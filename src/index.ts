@@ -89,7 +89,7 @@ export type {
   VatioMessage
 } from "./internal";
 
-const VERSION = "3.7.0";
+const VERSION = "3.8.0";
 
 // Checked here too, so a file the server would refuse is refused before it
 // is uploaded. The server stays the authority on the type: it reads the bytes.
@@ -632,6 +632,15 @@ export interface VatioChatOptions {
   visitorToken?: string | null;
   conversation?: VatioConversation | StoredChat | null;
   /**
+   * Open this conversation by its id: the `chatId` a `conversations()` entry
+   * carries, or the `chat_id` your backend was told (a push notification
+   * about a message the agent wrote). Vatio hands it over only to the person
+   * it belongs to, so pass the same `visitorToken` it was had with; an
+   * anonymous visitor's opens from the browser it started on. Rejects with
+   * code "not_found" otherwise.
+   */
+  conversationId?: string | number | null;
+  /**
    * Where the visit came from, sent when the conversation starts. Read from
    * the page by default (see VatioAttribution); pass your own to say it
    * yourself, or `false` to send none.
@@ -695,7 +704,8 @@ export const Vatio = {
    * Pass `conversation` (one of the entries `conversations()` returned) to
    * reopen an older one instead. It becomes the stored conversation, so the
    * page resumes into it from then on -- reopening is a choice the visitor
-   * made, not a detour.
+   * made, not a detour. `conversationId` does the same from an id alone, the
+   * one a notification carries: see `conversation()`.
    *
    * A new conversation carries where the visit came from -- the landing
    * page, the referring site, the utm_* and the ad click ids -- which the
@@ -711,10 +721,15 @@ export const Vatio = {
     scope = null,
     visitorToken = null,
     conversation = null,
+    conversationId = null,
     attribution,
     widget = false
   }: VatioChatOptions): Promise<Chat> {
     requireOptions({ workspace, token });
+
+    if (!conversation && conversationId != null && conversationId !== "") {
+      conversation = await Vatio.conversation({ workspace, token, baseUrl, scope, visitorToken, conversationId });
+    }
 
     const session = typeof sessionStorage !== "undefined" ? sessionStorage : null;
     const local = typeof localStorage !== "undefined" ? localStorage : null;
@@ -841,7 +856,10 @@ export const Vatio = {
    *
    * `title` is what the visitor opened with and `preview` is the last thing
    * said, which is how a person recognises a conversation they had. The
-   * transcript is not here: reading it is what the credential is for.
+   * transcript is not here: reading it is what the credential is for. A
+   * signed-in visitor also gets the conversations the agent started for them
+   * before they answered: `title` is empty there, and `preview` is what the
+   * agent wrote.
    *
    * Identity is the visitor id stored by the first `chat()` on this browser,
    * so this lists what *this browser* has been — the same rule that decides
@@ -880,16 +898,59 @@ export const Vatio = {
     if (!response.ok) throw await errorFrom(response);
 
     const body: RailsListEnvelope<Record<string, any>> = await response.json();
-    return (body.data || []).map((entry) => ({
-      chatId: entry.chat_id,
-      chatToken: entry.chat_token,
-      expiresAt: entry.chat_token_expires_at,
-      environment: entry.environment,
-      title: entry.title || "",
-      preview: entry.preview || "",
-      startedAt: entry.started_at,
-      updatedAt: entry.updated_at
-    }));
+    return (body.data || []).map(conversationFrom);
+  },
+
+  /**
+   * One of this visitor's conversations, by id: the same entry
+   * `conversations()` lists, with a fresh credential, for an id that came
+   * from somewhere else -- a push notification your backend sent about a
+   * message the agent wrote first. Hand it to `chat({ conversation })`, or
+   * pass the id straight to `chat({ conversationId })`.
+   *
+   * Vatio answers only the person it belongs to. A conversation someone had
+   * signed in on needs their signed token, so pass the same `visitorToken`
+   * you pass to `chat()`; it works on any device. An anonymous one opens
+   * from the browser it started on, by the visitor id stored there. Anything
+   * else rejects with code "not_found" -- another person's, one in another
+   * environment, and one that does not exist look the same.
+   */
+  async conversation({
+    workspace,
+    token,
+    conversationId,
+    baseUrl = DEFAULT_BASE_URL,
+    scope = null,
+    visitorToken = null
+  }: {
+    workspace: string;
+    token: string;
+    conversationId: string | number;
+    baseUrl?: string;
+    scope?: string | null;
+    visitorToken?: string | null;
+  }): Promise<VatioConversation> {
+    requireOptions({ workspace, token });
+    if (conversationId == null || conversationId === "") {
+      throw new VatioError("conversationId is required", { code: "not_found" });
+    }
+
+    const local = typeof localStorage !== "undefined" ? localStorage : null;
+    const identity = identityScope(scope, visitorToken);
+    const visitorRef = local && readStore(local, storageKey(baseUrl, workspace, identity, "visitor"));
+    if (!visitorRef && !visitorToken) {
+      throw new VatioError(`no conversation ${conversationId} for this visitor`, { code: "not_found", status: 404 });
+    }
+
+    const url =
+      `${baseUrl}/api/visitor/v1/${encodeURIComponent(workspace)}/chats/${encodeURIComponent(String(conversationId))}` +
+      (visitorRef ? `?visitor_ref=${encodeURIComponent(visitorRef)}` : "");
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (visitorToken) headers["Vatio-Visitor-Token"] = visitorToken;
+    const response = await fetch(url, { headers });
+    if (!response.ok) throw await errorFrom(response);
+
+    return conversationFrom(await response.json());
   },
 
   /**
@@ -905,6 +966,19 @@ export const Vatio = {
 
   VatioError
 };
+
+function conversationFrom(entry: Record<string, any>): VatioConversation {
+  return {
+    chatId: entry.chat_id,
+    chatToken: entry.chat_token,
+    expiresAt: entry.chat_token_expires_at,
+    environment: entry.environment,
+    title: entry.title || "",
+    preview: entry.preview || "",
+    startedAt: entry.started_at,
+    updatedAt: entry.updated_at
+  };
+}
 
 function adopt(conversation: VatioConversation | StoredChat, visitorRef: string | null | undefined): StoredChat {
   const c = conversation as any;
