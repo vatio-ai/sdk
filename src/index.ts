@@ -24,8 +24,8 @@
  * and for how to ask for the bubble-split, human-paced shape instead.
  *
  * The token is a publishable key. It is *meant* to be in your page source:
- * it can start a conversation on one workspace and nothing else, only from the
- * origins it allows (https://vatio.ai/docs/channels/widget). Creating a chat returns a
+ * it can start a conversation on one workspace and nothing else, from any site
+ * (https://vatio.ai/docs/channels/widget). Creating a chat returns a
  * credential scoped to that one conversation, which this SDK stores and uses
  * for everything after — you never handle it.
  *
@@ -45,14 +45,9 @@
  * this rather than fetching it, so there is no longer a second copy of the
  * question.
  *
- * Two audiences, two credentials. `Vatio.chat()` and friends are what a
- * *visitor's* browser may do, on a publishable token that is meant to be
- * public. `Vatio.inbox()` is the other side of the same conversations -- read
- * and reply across the whole workspace -- for a developer building their own
- * supervisor UI, and it takes a credential Vatio issued rather than one they
- * signed. See `Vatio.inbox` for which credential goes where; the short
- * version is that the workspace secret stays on a server and the browser gets
- * something scoped to one person that expires.
+ * `Vatio.chat()` and friends are what a *visitor's* browser may do, on a
+ * publishable token that is meant to be public. The workspace's secret key
+ * stays on a server.
  */
 
 import {
@@ -95,7 +90,7 @@ export type {
   VatioMessage
 } from "./internal";
 
-const VERSION = "3.9.0";
+const VERSION = "3.9.1";
 
 // Checked here too, so a file the server would refuse is refused before it
 // is uploaded. The server stays the authority on the type: it reads the bytes.
@@ -1062,7 +1057,7 @@ function requireOptions({ workspace, token }: { workspace: string; token: string
   if (!token) throw new VatioError("token is required (a vatpub_ publishable token)");
   if (!String(token).startsWith("vatpub_")) {
     throw new VatioError(
-      "token must be a publishable token (vatpub_...). A vat_ token is a developer secret and must never be in a browser.",
+      "token must be a publishable token (vatpub_...). A secret key (vsk_) stays on your server and must never be in a browser.",
       { code: "wrong_token_kind" }
     );
   }
