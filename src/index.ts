@@ -60,6 +60,9 @@ import {
   Emitter,
   RECONNECT_DELAYS,
   VatioError,
+  type ConfirmationAnswer,
+  type VatioConfirmation,
+  type VatioMessageUpdate,
   errorFrom,
   feedbackFrom,
   type CableEvent,
@@ -74,13 +77,16 @@ import {
 
 import { rememberVisit, type VatioAttribution } from "./attribution";
 
-export { VatioError, textWithoutButtons } from "./internal";
+export { VatioError, textWithoutButtons, confirmationOpen } from "./internal";
 export type { VatioAttribution } from "./attribution";
 export type {
   ChatStatus,
+  ConfirmationAnswer,
   FeedbackRating,
   VatioAttachment,
   VatioButton,
+  VatioConfirmation,
+  VatioConfirmationStatus,
   VatioMessageUpdate,
   VatioSendResult,
   VatioErrorOptions,
@@ -89,7 +95,7 @@ export type {
   VatioMessage
 } from "./internal";
 
-const VERSION = "3.8.0";
+const VERSION = "3.9.0";
 
 // Checked here too, so a file the server would refuse is refused before it
 // is uploaded. The server stays the authority on the type: it reads the bytes.
@@ -366,6 +372,31 @@ class Chat extends Emitter {
     return this.answerFeedback({ dismiss: true });
   }
 
+  /**
+   * The visitor's tap on a confirmation card (`message.confirmation`):
+   * "confirm" has the agent do it, "cancel" not. Resolves with the card as it
+   * now is, once the business's backend answered -- also when it was already
+   * answered or lapsed, so draw its status either way. The agent's reply
+   * about it arrives as a message.
+   */
+  async answerConfirmation(id: string, answer: ConfirmationAnswer): Promise<VatioConfirmation> {
+    const response = await fetch(`${this.url}/chats/${this.chatId}/confirmations/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.chatToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ answer })
+    });
+    if (response.status === 409) {
+      const closed: { confirmation?: VatioConfirmation } = await response.clone().json().catch(() => ({}));
+      if (closed.confirmation) return closed.confirmation;
+    }
+    if (!response.ok) throw await errorFrom(response);
+
+    const body: { confirmation: VatioConfirmation } = await response.json();
+    // Polling, nothing else will say the conversation is about to move on.
+    if (!this.subscribed) this.pollFor(POLL_IDLE_TIMEOUT);
+    return body.confirmation;
+  }
+
   ready(): Promise<void> {
     if (this.subscribed || this.polling) return Promise.resolve();
     if (this.pendingSubscription) return this.pendingSubscription;
@@ -497,8 +528,10 @@ class Chat extends Emitter {
     if (event.type === "typing_stop") return this.emit("typing", false);
     if (event.type === "feedback") return this.setFeedback(feedbackFrom(event.feedback));
     if (event.type === "message_updated" && event.message) {
-      const { id, content, content_is_media_label } = event.message;
-      return this.emit("update", { id, content: content || "", content_is_media_label: Boolean(content_is_media_label) });
+      const { id, content, content_is_media_label, confirmation } = event.message;
+      const update: VatioMessageUpdate = { id, content: content || "", content_is_media_label: Boolean(content_is_media_label) };
+      if (confirmation) update.confirmation = confirmation as VatioConfirmation;
+      return this.emit("update", update);
     }
     if (event.type === "message" && event.message) {
       const message = event.message;

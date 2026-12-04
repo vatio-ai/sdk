@@ -36,7 +36,50 @@ export interface VatioMessage {
   // the agent wrote it, for a client that draws none: to draw them, show
   // textWithoutButtons(message) and a button per entry under it.
   buttons?: VatioButton[];
+  // A card the visitor confirms with a tap, on the reply that asked for it:
+  // a tool that waits for their own yes. See VatioConfirmation.
+  confirmation?: VatioConfirmation;
   [key: string]: unknown;
+}
+
+// What a confirmation card is doing:
+//   pending     waiting for the tap: draw Confirm and Cancel (while
+//               expires_at is ahead)
+//   confirming  Confirm was tapped and the call is out
+//   confirmed   done; `message` is the business's own words, when it gave any
+//   failed      Confirm was tapped and it could not be done
+//   cancelled   Cancel was tapped, or the agent called it off
+//   expired     nobody tapped it in time
+// Treat a status you do not know as closed.
+export type VatioConfirmationStatus =
+  | "pending"
+  | "confirming"
+  | "confirmed"
+  | "failed"
+  | "cancelled"
+  | "expired"
+  | (string & {});
+
+// A card asking the visitor to confirm something the agent is about to do
+// for them (book, pay, cancel). Only their tap answers it: answerConfirmation()
+// on the chat. The agent cannot, and a "yes" typed in the chat does not.
+export interface VatioConfirmation {
+  id: string;
+  status: VatioConfirmationStatus;
+  /** What it will do, in the business's own words or the tool's. */
+  text: string;
+  expires_at: string | null;
+  answered_at: string | null;
+  /** What came of it, once it was done; null otherwise. */
+  message: string | null;
+}
+
+export type ConfirmationAnswer = "confirm" | "cancel";
+
+// Whether the card still takes a tap.
+export function confirmationOpen(confirmation: VatioConfirmation | null | undefined, now: number = Date.now()): boolean {
+  if (!confirmation || confirmation.status !== "pending") return false;
+  return !confirmation.expires_at || Date.parse(confirmation.expires_at) > now;
 }
 
 // A link the reply sends as a button: `title` is what the button says, in the
@@ -59,11 +102,13 @@ export interface VatioAttachment {
 }
 
 // A message that changed after it was sent -- a voice note whose transcript
-// is in. Merge it into the message with that id.
+// is in, a confirmation card that was answered. Merge it into the message
+// with that id; `confirmation` is only there when the card changed.
 export interface VatioMessageUpdate {
   id: number;
   content: string;
   content_is_media_label: boolean;
+  confirmation?: VatioConfirmation;
 }
 
 // What send() resolves to: the stored message, with its transcript (for a
