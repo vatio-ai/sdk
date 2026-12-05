@@ -32,10 +32,18 @@ export interface VatioMessage {
   // a stand-in ("Image") and `content_is_media_label` is true: draw the file,
   // not the word.
   attachments?: VatioAttachment[];
-  // Links the agent's reply sends as buttons. `content` still has each one as
+  // What the agent's reply puts under its text: one link (type "url"), or up
+  // to ten options to tap (type "reply"). `content` still names each one as
   // the agent wrote it, for a client that draws none: to draw them, show
-  // textWithoutButtons(message) and a button per entry under it.
+  // textWithoutButtons(message) and a button per entry under it, and send a
+  // reply button's tap with chat.tap(button).
   buttons?: VatioButton[];
+  // Cards the reply shows, two to ten, each with a picture, a title, a text
+  // and a button (a link or an option). Each card's title is still a line of
+  // `content`, which textWithoutButtons() leaves out.
+  cards?: VatioCard[];
+  // On the visitor's own message that was a tap: the option's id.
+  button_id?: string | null;
   // A card the visitor confirms with a tap, on the reply that asked for it:
   // a tool that waits for their own yes. See VatioConfirmation.
   confirmation?: VatioConfirmation;
@@ -82,12 +90,27 @@ export function confirmationOpen(confirmation: VatioConfirmation | null | undefi
   return !confirmation.expires_at || Date.parse(confirmation.expires_at) > now;
 }
 
-// A link the reply sends as a button: `title` is what the button says, in the
-// visitor's language. `type` is "url" today; skip a type you do not know.
+// What a button says (`title`, in the visitor's language) and does:
+//   url    opens `url`
+//   reply  an option a tool returned: chat.tap(button) sends it, as the
+//          visitor saying `title`, and the agent gets its `id` with it.
+//          `description` is an optional line under the title.
+// Skip a type you do not know.
 export interface VatioButton {
-  type: "url" | (string & {});
+  type: "url" | "reply" | (string & {});
   title: string;
   url?: string;
+  id?: string;
+  description?: string;
+}
+
+// A card the reply shows: draw them side by side, each with its picture,
+// title, text and button. A card without a picture is still a card.
+export interface VatioCard {
+  title: string;
+  text?: string | null;
+  image?: string | null;
+  button?: VatioButton | null;
 }
 
 // A file on a message, as history and send() return it. `url` is absolute
@@ -260,16 +283,47 @@ export const DEFAULT_BASE_URL = "https://vatio.ai";
 
 const LEFTOVER = /^[\s\p{P}\p{S}]*$/u;
 
-// The message's content without the links its buttons carry, for the text
-// above the buttons. A link on a line of its own takes the line with it, one
-// inside a sentence leaves its words: how Vatio takes it out of a WhatsApp
-// message.
-export function textWithoutButtons(message: Pick<VatioMessage, "content" | "buttons">): string {
+// The message's content without what its buttons and cards draw, for the
+// text above them: a button's link (a link on a line of its own takes the
+// line with it, one inside a sentence leaves its words), and the lines that
+// name an option or a card. How Vatio takes them out of a WhatsApp message.
+export function textWithoutButtons(message: Pick<VatioMessage, "content" | "buttons" | "cards">): string {
   const content = message.content ?? "";
-  const urls = (message.buttons ?? [])
+  const buttons = message.buttons ?? [];
+  const urls = buttons
     .filter((button) => button?.type === "url" && /^https?:\/\//i.test(button.url ?? ""))
     .map((button) => button.url!);
-  return urls.length ? urls.reduce(withoutLink, content) : content;
+  const linked = urls.length ? urls.reduce(withoutLink, content) : content;
+  const titles = new Set(
+    [
+      ...buttons.filter((button) => button?.type === "reply").map((button) => button.title),
+      ...(message.cards ?? []).map((card) => card?.title)
+    ]
+      .filter((title): title is string => typeof title === "string" && title.trim() !== "")
+      .map(plainLine)
+  );
+  if (!titles.size) return linked;
+  return linked
+    .split("\n")
+    .filter((line) => !titles.has(plainLine(line)) || plainLine(line) === "")
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// A line as Vatio compares it with an option's title: without a list's mark
+// ("1.", "-", "•", an emoji), bold or a closing period, in lower case.
+const MARK = /^\s*(?:(?:[-*•·–—]|\d{1,2}[.)]|[a-z][.)])\s+|[\p{So}\uFE0F\u200D]+\s*)/iu;
+
+function plainLine(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/\*\*|__|`/g, "")
+    .replace(MARK, "")
+    .trim()
+    .replace(/[\s.,;!]+$/, "")
+    .replace(/ {2,}/g, " ")
+    .toLowerCase();
 }
 
 function withoutLink(text: string, url: string): string {

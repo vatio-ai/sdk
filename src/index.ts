@@ -56,6 +56,7 @@ import {
   RECONNECT_DELAYS,
   VatioError,
   type ConfirmationAnswer,
+  type VatioButton,
   type VatioConfirmation,
   type VatioMessageUpdate,
   errorFrom,
@@ -80,6 +81,7 @@ export type {
   FeedbackRating,
   VatioAttachment,
   VatioButton,
+  VatioCard,
   VatioConfirmation,
   VatioConfirmationStatus,
   VatioMessageUpdate,
@@ -90,7 +92,7 @@ export type {
   VatioMessage
 } from "./internal";
 
-const VERSION = "3.9.1";
+const VERSION = "3.10.0";
 
 // Checked here too, so a file the server would refuse is refused before it
 // is uploaded. The server stays the authority on the type: it reads the bytes.
@@ -318,6 +320,33 @@ class Chat extends Emitter {
     // reply is coming: poll attentively for a while, then go quiet again.
     if (!this.subscribed) this.pollFor(POLL_IDLE_TIMEOUT);
 
+    return response.json();
+  }
+
+  /**
+   * The visitor's tap on an option under a reply: a button of type "reply",
+   * in `message.buttons` or a card's `button`, or its id. It goes out as the
+   * visitor saying the option's title, and the agent gets the option's id
+   * with it; resolves like send(). A url button is not tapped here: open its
+   * url. Rejects with code "unknown_button" for an option the conversation's
+   * latest replies do not offer.
+   */
+  async tap(button: VatioButton | string): Promise<VatioSendResult> {
+    const id = typeof button === "string" ? button : button?.type === "reply" ? button.id : undefined;
+    if (!id) throw new VatioError("tap() takes a reply button or its id; open a url button's url", { code: "invalid_button" });
+    if (this.closed) throw new VatioError("chat is closed", { code: "chat_closed" });
+
+    await this.ready();
+    const response = await fetch(`${this.url}/chats/${this.chatId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.chatToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ button_id: id })
+    });
+    if (!response.ok) throw await errorFrom(response);
+
+    if (this.currentFeedback && !this.currentFeedback.rating) this.setFeedback(null);
+    this.repliedAt = 0;
+    if (!this.subscribed) this.pollFor(POLL_IDLE_TIMEOUT);
     return response.json();
   }
 
